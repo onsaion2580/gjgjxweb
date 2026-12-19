@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>网页ADB投屏工具</title>
+<script>
+  /* 与主应用一致：让本页跟着所在目录解析资源，避免访问地址缺省结尾斜杠时跑到域名根目录 */
+  (function () {
+    try {
+      var path = location.pathname || '/';
+      var base = path;
+      if (path.charAt(path.length - 1) !== '/') {
+        var segment = path.slice(path.lastIndexOf('/') + 1);
+        base = /\.[^./]+$/.test(segment) ? path.slice(0, path.lastIndexOf('/') + 1) : path + '/';
+      }
+      var tag = document.createElement('base');
+      tag.href = base;
+      var head = document.head || document.getElementsByTagName('head')[0];
+      head.insertBefore(tag, head.firstChild);
+      window.__GJ_BASE__ = base;
+    } catch (error) {}
+  })();
+</script>
+<link rel="icon" type="image/x-icon" href="https://cdn.datao2233.top/img/mytx.png">
+<style>
+  :root{
+    --bg:#0e1116; --panel:#161b24; --panel2:#1d2431; --line:#2a3342;
+    --text:#e6edf6; --dim:#8b98ab; --accent:#3d8bff; --ok:#2ecc71; --warn:#f5a623; --err:#ff5d5d;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:14px/1.55 "Segoe UI","Microsoft YaHei",system-ui,sans-serif}
+  header{display:flex;align-items:center;gap:10px;padding:8px 16px;background:var(--panel);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5;flex-wrap:wrap}
+  header h1{font-size:15px;margin:0;font-weight:600;letter-spacing:.3px;white-space:nowrap}
+  .pill{font-size:12px;padding:3px 10px;border-radius:999px;background:#20293a;color:var(--dim);border:1px solid var(--line);white-space:nowrap}
+  .pill.on{background:rgba(46,204,113,.12);color:var(--ok);border-color:rgba(46,204,113,.45)}
+  .pill.mode{background:rgba(61,139,255,.12);color:#8ab7ff;border-color:rgba(61,139,255,.45)}
+  .pill.warn{background:rgba(245,166,35,.12);color:var(--warn);border-color:rgba(245,166,35,.45)}
+  .pill.err{background:rgba(235,87,87,.12);color:#ff8484;border-color:rgba(235,87,87,.45)}
+  .pill.fps{min-width:66px;text-align:center;font-variant-numeric:tabular-nums}
+  .grow{flex:1}
+  button{font:inherit;color:var(--text);background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:7px 14px;cursor:pointer;transition:.15s}
+  button:hover:not(:disabled){border-color:#3a465a;background:#232c3b}
+  button:disabled{opacity:.4;cursor:not-allowed}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+  button.primary:hover:not(:disabled){background:#539bff}
+  button.danger{color:#ff8b8b;border-color:#5a2b2b}
+  select{font:inherit;color:var(--text);background:#0b0f16;border:1px solid var(--line);border-radius:8px;padding:6px 8px}
+
+  main{display:flex;flex-direction:column;gap:12px;padding:12px 16px 18px;max-width:1800px;margin:0 auto}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+  .card h2{font-size:12px;margin:0 0 8px;color:var(--dim);font-weight:600;letter-spacing:.5px;text-transform:uppercase}
+
+  /* 顶部工具栏 */
+  .topstrip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+  .topstrip .card{padding:10px 12px;display:flex;flex-direction:column;gap:8px}
+  .topstrip .card h2{margin:0}
+
+  .stage{width:100%;display:flex;flex-direction:column;align-items:center;gap:8px;min-width:0}
+  .screenwrap{position:relative;display:flex;align-items:center;justify-content:center;width:100%;min-height:180px}
+  canvas{display:block;max-width:100%;border-radius:14px;border:1px solid #2b3444;background:#05070a;touch-action:none;cursor:crosshair;box-shadow:0 16px 44px rgba(0,0,0,.55)}
+  #placeholder{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#5b6779;font-size:13px;text-align:center;padding:20px;pointer-events:none}
+
+  /* 熄屏 / 系统保护页面的提示层：盖住画面（不显示残帧），但点击仍能穿透到画布 */
+  #screenhint{position:absolute;display:none;flex-direction:column;align-items:center;justify-content:center;
+    text-align:center;padding:24px;background:#05070a;border-radius:14px;border:1px solid #2b3444;
+    pointer-events:none;z-index:5}
+  #screenhint.show{display:flex}
+  #screenhint .ico{color:#7f8ea6;margin-bottom:12px}
+  #screenhint .i-lock{display:none}
+  #screenhint.secure .i-power{display:none}
+  #screenhint.secure .i-lock{display:block}
+  #screenhint.secure .ico{color:#ffb454}
+  #screenhint .h{font-size:14px;font-weight:600;color:#eef3fb;margin-bottom:8px}
+  #screenhint .d{font-size:12px;color:#8d9bb3;line-height:1.75;max-width:300px;white-space:pre-line}
+
+  /* 拖文件进来时的提示层（松手就发到手机 Download） */
+  .dropmask{position:fixed;inset:0;display:none;align-items:center;justify-content:center;z-index:60;pointer-events:none;background:rgba(5,7,10,.74)}
+  body.dragging .dropmask{display:flex}
+  .dropmask .box{border:2px dashed #3d8bff;border-radius:16px;padding:20px 30px;text-align:center;line-height:1.7;
+    color:#d6e6ff;background:rgba(61,139,255,.10);font-size:14px;box-shadow:0 18px 50px rgba(0,0,0,.5)}
+  .dropmask .box b{font-size:15px;color:#fff}
+  .dropmask .box span{display:block;font-size:12px;color:#8fb6f2}
+
+  /* 标题栏「画面设置」按钮 + 下拉面板 */
+  .popwrap{position:relative}
+  #btnView{padding:6px 12px;font-size:12.5px;color:#c9d6e8;background:var(--panel2);border-color:#3a465a}
+  #btnView:hover:not(:disabled){color:#fff;border-color:#4d5c76;background:#232c3b}
+  #btnView[aria-pressed="true"]{color:#d8e8ff;background:rgba(61,139,255,.18);border-color:rgba(61,139,255,.60)}
+  #btnView[aria-pressed="true"]:hover:not(:disabled){background:rgba(61,139,255,.32);border-color:rgba(61,139,255,.80)}
+  .popmenu{position:absolute;top:calc(100% + 11px);right:0;z-index:30;width:296px;
+           background:var(--panel);border:1px solid #3a465a;border-radius:12px;padding:12px;
+           box-shadow:0 18px 44px rgba(0,0,0,.62);display:flex;flex-direction:column;gap:10px}
+  .popmenu::before{content:"";position:absolute;top:-6px;right:24px;width:10px;height:10px;
+           background:var(--panel);border-left:1px solid #3a465a;border-top:1px solid #3a465a;transform:rotate(45deg)}
+  .popmenu.flip{right:auto;left:0}
+  .popmenu.flip::before{right:auto;left:24px}
+  .poprow{display:flex;align-items:center;gap:8px;justify-content:space-between}
+  .poprow > .hint{display:flex;align-items:center;gap:6px;cursor:pointer;font-size:12.5px;color:#c3cee0}
+  .poprow button{flex:1;padding:5px 10px;font-size:12.5px}
+  .poprow select{flex:1;min-width:0;padding:5px 6px;font-size:12.5px}
+  .poplab{font-size:12px;color:var(--dim);white-space:nowrap;flex:0 0 auto;width:44px}
+  .popmenu .pill{font-size:11.5px;padding:2px 9px}
+
+  .meta{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 10px;font-size:12.5px;align-content:start;margin:0}
+  .topstrip .meta{grid-template-columns:auto minmax(0,1fr) auto minmax(0,1fr);gap:3px 8px;font-size:12px}
+  .meta dt{color:var(--dim);white-space:nowrap}
+  .meta dd{margin:0;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+  .hdrkeys{display:flex;gap:6px;align-items:center;flex-wrap:nowrap;padding-left:12px;border-left:1px solid var(--line)}
+  .hdrkeys button{padding:6px 14px;font-size:13px;font-weight:700;white-space:nowrap;letter-spacing:.4px;
+                  color:#fff;background:var(--accent);border:1px solid var(--accent);
+                  box-shadow:0 2px 8px rgba(61,139,255,.28);
+                  transition:background .16s ease,border-color .16s ease,box-shadow .2s ease,transform .12s ease}
+  .hdrkeys button:hover:not(:disabled){background:#5aa0ff;border-color:#5aa0ff;transform:translateY(-1px);
+                  box-shadow:0 6px 16px rgba(61,139,255,.55),0 0 0 3px rgba(61,139,255,.18)}
+  .hdrkeys button:active:not(:disabled){background:#2f7ae8;border-color:#2f7ae8;transform:translateY(1px) scale(.98);
+                  box-shadow:0 2px 6px rgba(61,139,255,.4)}
+  .hdrkeys button:disabled{opacity:1;color:#dbe8ff;background:rgba(61,139,255,.40);border-color:rgba(61,139,255,.40);box-shadow:none}
+  .hdrkeys button:disabled:hover{background:rgba(61,139,255,.52);border-color:rgba(61,139,255,.55);color:#f2f7ff}
+  /* 「粘贴」和六个按键不是一类：留个空当区分开，宽度也收一点 */
+  #btnPaste{margin-left:8px;padding-left:11px;padding-right:11px}
+  .row{display:flex;gap:8px}
+  .row input[type=text]{flex:1;min-width:0}
+  input[type=text],textarea{font:inherit;color:var(--text);background:#0b0f16;border:1px solid var(--line);border-radius:8px;padding:7px 9px;width:100%}
+  input[type=text]:focus,textarea:focus{outline:none;border-color:var(--accent)}
+  textarea{resize:none;font-family:ui-monospace,Consolas,monospace;font-size:12px}
+  .logs{height:120px;overflow:auto;background:#0b0f16;border:1px solid var(--line);border-radius:8px;padding:6px 9px;font-family:ui-monospace,Consolas,monospace;font-size:11.5px;line-height:1.55;white-space:pre-wrap;word-break:break-all;overscroll-behavior:contain;scrollbar-width:none;-ms-overflow-style:none}
+  .logs::-webkit-scrollbar{width:0;height:0;display:none}
+  .logs .t{color:#55627a}
+  .logs .e{color:var(--err)}
+  .logs .s{color:var(--ok)}
+  .logs .w{color:var(--warn)}
+  /* 默认安静模式：只留结果 / 警告 / 错误，过程信息整条不占位置 */
+  .logs.quiet > div[data-lv="i"]{display:none}
+  .h2row{display:flex;align-items:center;justify-content:space-between;gap:8px}
+  .logsw{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;font-weight:400;color:var(--dim);cursor:pointer;white-space:nowrap}
+  .logsw input{accent-color:var(--accent);margin:0}
+  .hint{font-size:12px;color:var(--dim);line-height:1.7}
+  .stage > .hint{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+  .hint code{background:#0b0f16;border:1px solid var(--line);border-radius:4px;padding:1px 5px;font-size:11.5px}
+
+  .swrow{display:flex;align-items:center;gap:10px}
+  .switch{position:relative;display:inline-block;width:44px;height:24px;flex:0 0 auto;cursor:pointer}
+  .switch input{position:absolute;opacity:0;width:0;height:0}
+  .switch .track{position:absolute;inset:0;background:#2a3342;border:1px solid var(--line);border-radius:999px;transition:.18s}
+  .switch .knob{position:absolute;top:2px;left:2px;width:18px;height:18px;border-radius:50%;background:#8b98ab;transition:.18s}
+  .switch input:checked + .track{background:rgba(61,139,255,.30);border-color:rgba(61,139,255,.65)}
+  .switch input:checked + .track .knob{left:22px;background:var(--accent)}
+  .switch input:disabled + .track{opacity:.45}
+  .switch input:focus-visible + .track{outline:2px solid rgba(61,139,255,.6);outline-offset:2px}
+  .hidden{display:none !important}
+
+  #btnPanel{padding:6px 12px;font-size:12.5px;color:#c9d6e8;background:var(--panel2);border-color:#3a465a}
+  #btnPanel:hover:not(:disabled){color:#fff;border-color:#4d5c76;background:#232c3b}
+  #btnPanel[aria-pressed="true"]{color:#d8e8ff;background:rgba(61,139,255,.18);border-color:rgba(61,139,255,.55)}
+  #btnPanel[aria-pressed="true"]:hover:not(:disabled){background:rgba(61,139,255,.3);border-color:rgba(61,139,255,.75)}
+
+  @media(max-height:820px){
+    .topstrip .card{padding:8px 10px;gap:5px}
+    .hdrkeys button{padding:4px 9px}
+    .logs{height:60px}
+  }
+  @media(max-width:1240px){.topstrip{grid-template-columns:repeat(2,minmax(0,1fr))}}
+  @media(max-width:1100px){
+    .topstrip{gap:8px}
+    .topstrip .card{padding:8px 10px;gap:6px}
+  }
+  @media(max-width:1180px){
+    /* 窄窗口下让位给按键和 fps，标题先收起，避免标题栏折成两行 */
+    header h1{display:none}
+  }
+  @media(max-width:900px){
+    header{gap:8px}
+    .hdrkeys button{padding:4px 8px;font-size:12px}
+  }
+  @media(max-width:640px){.topstrip{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header>
+  <h1>网页ADB投屏工具</h1>
+  <span id="status" class="pill">未连接</span>
+  <span id="mode" class="pill hidden">—</span>
+  <span id="fps" class="pill fps hidden">— fps</span>
+  <div class="keys hdrkeys">
+    <button data-key="4" disabled title="返回键">返回</button>
+    <button data-key="3" disabled title="回桌面">桌面</button>
+    <button data-key="187" disabled title="最近任务">任务</button>
+    <button data-key="26" disabled title="电源键">电源</button>
+    <button data-key="24" disabled title="音量加">音量+</button>
+    <button data-key="25" disabled title="音量减">音量−</button>
+  </div>
+  <span class="grow"></span>
+  <div class="popwrap">
+    <button id="btnView" aria-pressed="false" aria-haspopup="true" title="刷新 / 截图 / 清晰度 / 帧率">画面设置 ▾</button>
+    <div class="popmenu hidden" id="viewmenu">
+      <div class="poprow">
+        <label class="hint" id="autoWrap"><input type="checkbox" id="chkAuto" checked /> 自动刷新</label>
+      </div>
+      <div class="poprow">
+        <button id="btnRefresh" disabled title="强制重新抓取 / 重启视频流">刷新画面</button>
+        <button id="btnSave" disabled>保存截图</button>
+      </div>
+      <div class="poprow">
+        <span class="poplab">清晰度</span>
+        <select id="selSize" disabled title="视频最长边，越小越流畅">
+          <option value="960">流畅 960p</option>
+          <option value="1280" selected>均衡 1280p</option>
+          <option value="1600">清晰 1600p</option>
+          <option value="0">原始分辨率</option>
+        </select>
+      </div>
+      <div class="poprow">
+        <span class="poplab">帧率</span>
+        <select id="selFps" disabled title="最高帧率上限，越高越顺滑、越吃带宽">
+          <option value="30">30 fps</option>
+          <option value="45">45 fps</option>
+          <option value="60" selected>60 fps</option>
+          <option value="90">90 fps</option>
+          <option value="0">不限</option>
+        </select>
+      </div>
+      <div class="poprow">
+        <label class="hint"><input type="checkbox" id="chkUhid" checked /> 虚拟硬件键盘（输入法不参与）</label>
+      </div>
+      <div class="poprow">
+        <label class="hint"><input type="checkbox" id="chkHideIme" checked /> 连上后关掉手机输入法自弹</label>
+      </div>
+      <div class="poprow">
+        <label class="hint"><input type="checkbox" id="chkPasteAscii" /> 英文数字也走粘贴（不弹输入法）</label>
+      </div>
+    </div>
+  </div>
+  <button id="btnPanel" aria-pressed="false" title="显示 / 隐藏上方的声音、命令、日志、设备信息面板">显示面板</button>
+  <button id="btnConnect" class="primary">连接手机 (USB)</button>
+  <button id="btnDisconnect" disabled class="danger">断开</button>
+</header>
+
+<main>
+  <!-- 顶部：声音 / 命令 / 日志 / 设备信息（默认收起，点标题栏「显示面板」展开） -->
+  <section class="topstrip hidden" id="topstrip">
+    <div class="card">
+      <h2>手机声音</h2>
+      <div class="swrow">
+        <label class="switch" title="把手机里的声音投到电脑">
+          <input type="checkbox" id="chkAudio" disabled />
+          <span class="track"><span class="knob"></span></span>
+        </label>
+        <span style="font-size:12.5px">声音转发到电脑</span>
+      </div>
+      <div class="swrow">
+        <span class="hint" style="width:26px">音量</span>
+        <input type="range" id="volAudio" min="0" max="100" value="70" disabled style="flex:1;min-width:0" />
+        <span class="hint" id="volLabel" style="width:24px;text-align:right">70</span>
+      </div>
+      <label class="swrow" style="align-items:flex-start;cursor:pointer;gap:8px">
+        <input type="checkbox" id="chkAudioDup" checked disabled style="margin:2px 0 0" />
+        <span class="hint" style="line-height:1.5">手机同时外放（不静音手机，会有轻微回声）</span>
+      </label>
+    </div>
+
+    <div class="card">
+      <h2>ADB 命令（shell）</h2>
+      <div class="row">
+        <input type="text" id="cmdInput" placeholder="dumpsys battery / pm list packages" disabled />
+        <button id="btnRunCmd" disabled>执行</button>
+      </div>
+      <textarea id="cmdOut" readonly placeholder="命令输出" style="flex:1;min-height:46px"></textarea>
+    </div>
+
+    <div class="card">
+      <h2 class="h2row">日志
+        <label class="logsw" title="默认只显示警告 / 错误和关键结果，过程信息收起来；勾上就把每一步过程也打出来">
+          <input type="checkbox" id="chkAllLogs" /> 全部日志
+        </label>
+      </h2>
+      <div class="logs quiet" id="logs"></div>
+    </div>
+
+    <div class="card">
+      <h2>设备信息</h2>
+      <dl class="meta" id="meta">
+        <dt>型号</dt><dd id="mModel">—</dd>
+        <dt>系统</dt><dd id="mOs">—</dd>
+        <dt>分辨率</dt><dd id="mSize">—</dd>
+        <dt>视频流</dt><dd id="mVideo">—</dd>
+        <dt>序列号</dt><dd id="mSerial">—</dd>
+        <dt>已开机</dt><dd id="mUptime">—</dd>
+        <dt>电量</dt><dd id="mBatt">—</dd>
+        <dt>电压</dt><dd id="mVolt">—</dd>
+        <dt>温度</dt><dd id="mTemp">—</dd>
+      </dl>
+    </div>
+  </section>
+
+  <!-- 画面 -->
+  <section class="card stage">
+    <div class="screenwrap" id="screenwrap">
+      <canvas id="screen" width="360" height="720"></canvas>
+      <div id="placeholder">未连接设备<br />点右上角「连接手机」，在弹窗里选择你的安卓手机</div>
+      <div id="screenhint">
+        <div class="ico">
+          <svg class="i-power" viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3.5v8.5" /><path d="M6.8 6.9a7.6 7.6 0 1 0 10.4 0" /></svg>
+          <svg class="i-lock" viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="4.5" y="10.5" width="15" height="9.5" rx="2.2" /><path d="M8.2 10.5V8a3.8 3.8 0 0 1 7.6 0v2.5" /></svg>
+        </div>
+        <div class="h">手机已熄屏</div>
+        <div class="d">画面先收起来了。按一下手机电源键点亮屏幕，一两秒后自动恢复；直接点这里也能唤醒。</div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<!-- 拖文件到页面时显示：松手就推到手机 Download -->
+<div class="dropmask" id="dropmask">
+  <div class="box"><b>松手 → 发送到手机</b><span>落到 /sdcard/Download（文件夹保留层级）</span></div>
+</div>
+
+<script>
+  // 把脚本级错误直接显示在页面日志里，方便排查
+  function pushErr(msg) {
+    var el = document.getElementById("logs");
+    if (!el) return;
+    var d = document.createElement("div");
+    d.className = "e";
+    d.textContent = "[" + new Date().toLocaleTimeString("zh-CN", { hour12: false }) + "]  " + msg;
+    var atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+    el.appendChild(d);
+    if (atBottom) el.scrollTop = el.scrollHeight;
+  }
+  window.addEventListener("error", function (e) { pushErr("页面脚本错误: " + (e.message || e.error)); });
+  window.addEventListener("unhandledrejection", function (e) {
+    pushErr("未处理的 Promise 异常: " + (e.reason && e.reason.message ? e.reason.message : e.reason));
+  });
+</script>
+<script src="./vendor/scrcpy-server.js"></script>
+<script defer src="./app.bundle.js"></script>
+</body>
+</html>
+
+
+
